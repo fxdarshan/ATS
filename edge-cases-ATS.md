@@ -1,6 +1,6 @@
 # Edge Cases: ATS (Art-to-Spine)
 
-*Draft v1, 14 Dec 2026. Built from [`problem_statement-ATS.md`](problem_statement-ATS.md) and [`implementation-plan-ATS.md`](implementation-plan-ATS.md) (v2, Spine 3.7.91 target). It lists the inputs and situations that are most likely to break the pipeline or produce a rig an animator would reject, and says what ATS should do in each case.*
+*Draft v2, 14 Dec 2026: updated with Darshan's answers (standard JSON + atlas export, premultiplied alpha on, clip masks ignored, default state names and mixes). Built from [`problem_statement-ATS.md`](problem_statement-ATS.md) and [`implementation-plan-ATS.md`](implementation-plan-ATS.md) (v2, Spine 3.7.91 target). It lists the inputs and situations that are most likely to break the pipeline or produce a rig an animator would reject, and says what ATS should do in each case.*
 
 ---
 
@@ -24,9 +24,9 @@ The rule behind every choice: **never emit a file that loads with errors or look
 
 ---
 
-## 1. Open: runtime renderer and premultiplied alpha
+## 1. Runtime renderer and premultiplied alpha
 
-The slot prototype runs Spine **3.7.91**, but we don't yet know **which 3.7 renderer** it uses or **whether it expects premultiplied alpha (PMA)**. Until that's answered, ATS must support every combination, and pick per project with an export preset.
+The slot prototype runs Spine **3.7.91**, takes the **standard Spine export** (skeleton JSON + atlas + PNG spritesheet), and uses **premultiplied alpha (PMA)**. Those are settled. Which 3.7 renderer draws it is still open, so the renderer cases stay, with spine-ts WebGL as the default.
 
 | ID | Edge case | Expected behaviour | Test | Pri |
 |---|---|---|---|---|
@@ -34,9 +34,9 @@ The slot prototype runs Spine **3.7.91**, but we don't yet know **which 3.7 rend
 | RT-02 | **Renderer is spine-ts Canvas 3.7** | The canvas renderer draws meshes only with its triangle-rendering option and has limited tint/blend support (**verify** on the 3.7 branch). Preset `canvas`: prefer region attachments, **Warn** on any mesh, two-color tint, or non-normal blend mode | Fixture with mesh + additive slot built under the `canvas` preset produces the expected warnings | P0 |
 | RT-03 | **Renderer is pixi-spine** (a third-party runtime that wraps spine-ts) | Preset `pixi`: pin the pixi-spine release that reads 3.7 data (**verify** which; pixi-spine's 1.x/2.x lines map to different Pixi and Spine versions). Check that multiply/screen blend modes and two-color ("tint black") render as in the editor; **Warn** where they don't | Load each benchmark symbol in a Pixi test page with the pinned version; screenshot diff vs. spine-webgl | P1 |
 | RT-04 | **Renderer is Phaser's Spine plugin** | Preset `phaser`: confirm the plugin's bundled runtime is 3.7, not 3.8 (Phaser bumped it across releases, **verify**). **Fail** the preset if the plugin is 3.8+, because 3.7 data won't load | Version probe in the test page | P2 |
-| RT-05 | **Prototype expects PMA textures**, ATS exports straight alpha | Dark or missing edges on soft art, glows look too weak. Preset sets `pma: true`: the packer premultiplies the PNG, and the preview player is configured with `premultipliedAlpha: true` | Render test: a soft-edged gradient disc on white and on black backgrounds, compared to the source PSD | P0 |
-| RT-06 | **Prototype expects straight alpha**, ATS exports PMA | Bright or dark halos, additive glows blow out. Preset `pma: false` writes straight-alpha PNGs **with color bleeding** (RGB of transparent pixels copied from the nearest opaque pixel) to avoid dark fringes under linear filtering | Same disc test; fringe pixels must stay within 2/255 of the source | P0 |
-| RT-07 | PMA setting **unknown** at export time | 3.7 atlases have no `pma` line, so the file can't carry the answer. ATS writes the chosen mode into `manifest.json` and the export folder name (`out/pma/`, `out/straight/`), and **Warns** until the project preset is set. `--both` exports both variants | CLI without a preset prints the warning and writes the manifest field | P0 |
+| RT-05 | **PMA on (confirmed default)**: art must look right premultiplied | The packer premultiplies every PNG page; the preview player runs with `premultipliedAlpha: true`. Getting this wrong shows dark or missing soft edges and weak glows | Render test: a soft-edged gradient disc on white and on black backgrounds, compared to the source PSD | P0 |
+| RT-06 | **A PMA page loaded as straight alpha** (wrong renderer setting in a game, or someone re-saves the PNG in an image editor that un-premultiplies it) | Bright or dark halos, additive glows blow out. The export README states "PMA: on" next to the files; a straight-alpha preset (with color bleeding) exists for other projects but isn't used here | Same disc test with the renderer's PMA flag off shows the halo, so the test can catch a misconfigured preview | P2 |
+| RT-07 | **PMA isn't recorded in the 3.7 atlas** (the format has no `pma` line) | ATS writes `"pma": true` into `manifest.json` and the export README, so anyone loading the files knows to turn PMA on | Manifest field test | P0 |
 | RT-08 | **Additive slots under PMA** | In Spine, additive with PMA works by the runtime's blend setup; slot alpha must fade additive glows. Check that alpha-keyed glows fade out (not pop) in both PMA modes | `win` glow fade-out frames compared in both modes | P1 |
 | RT-09 | Renderer uses **mipmaps** / non-linear filtering | Mipmapped atlases bleed between regions at small sizes. Padding grows to 4 px when the preset turns mipmaps on; **Warn** on non-power-of-two pages | Packer unit test for padding by preset | P2 |
 | RT-10 | **High-DPI screens** (devicePixelRatio 2–3) | Symbols look soft if art was exported at 1×. The build report shows the source-to-display scale; **Warn** if a symbol is shown above 1:1 at the target DPR | Report test with a 2× display setting | P2 |
@@ -144,9 +144,9 @@ The slot prototype runs Spine **3.7.91**, but we don't yet know **which 3.7 rend
 | ANIM-01 | **Loop doesn't close** (idle, bigwin_loop) | Engine forces the last key to equal the first and matches tangents; render test diffs t = 0 vs t = duration | Loop-seam render test | P0 |
 | ANIM-02 | **Win doesn't end on the setup pose**, so the symbol pops when swapped back to the static reel image | `ends_at_setup_pose` rule on `land`, `win`, `bigwin_end`; render test diffs first/last frames vs the setup pose | First/last frame test | P0 |
 | ANIM-03 | **Residue between animations**: a bone or slot keyed in `win` but not in `idle` can keep its last `win` value when the game switches back, depending on mix settings and whether the game calls `setToSetupPose` (**verify** the exact 3.7 AnimationState behaviour) | Every animation in a pack keys the **union** of bones/slots used by the pack at t = 0 (and at the end for non-loops), set to setup values where it doesn't otherwise animate them. This trades against "no hidden keys", so these keys are marked in the IR as `reset` keys and shown faded in the UI | Runtime test: play `win` → `idle` with and without mix; pose must equal idle's | P0 |
-| ANIM-04 | **Mixing (crossfade) between states** in the prototype | Mix durations aren't stored in the skeleton. ATS documents recommended mixes (e.g. land→idle 0.1 s) in the export preset; the preview uses the same values | Preview applies preset mixes | P1 |
+| ANIM-04 | **Mixing (crossfade) between states** in the prototype | Mix durations aren't stored in the skeleton; game code sets them. ATS uses the default mix table from plan §7.4 (e.g. `land`→`idle` 0.1 s, `win`→`idle` 0.2 s), writes it to the export preset, and the preview plays with the same values | Preview applies preset mixes | P1 |
 | ANIM-05 | **Rotation over 180° between keys** (spins) | The 3.7 rotate timeline takes the shortest way between key angles, so a 360° spin needs intermediate keys every ≤ 179°. Engine inserts them | Unit test: 360° spin produces ≥ 3 keys | P1 |
-| ANIM-06 | **Overshoot leaves the reel cell** (win punch scales the symbol past its cell; glow bigger than the cell) | Budget check reports the max animated bounds vs. the cell size from the preset; **Warn** when it exceeds the cell by more than the preset allows (reel masks can clip it) | Bounds check on `win` and `bigwin_*` | P1 |
+| ANIM-06 | **Overshoot leaves the reel cell** (win punch scales the symbol past its cell; glow bigger than the cell) | **Allowed.** Reel clip masks are out of scope (Darshan's call), so there's no overflow limit and no warning. The budget report lists the max animated bounds for information only | Bounds listed in the report | P2 |
 | ANIM-07 | **Extreme slider values** (`tempo` near 0, `punch` negative, huge `wobble_deg`) | Parameters have ranges in the template schema; values are clamped and the UI shows the clamp | Schema test | P1 |
 | ANIM-08 | **Fast variants too short** to read (e.g. `land_fast` under 0.1 s) | Minimum durations per animation; **Warn** when time-scaling hits them | Unit test | P1 |
 | ANIM-09 | **Keys between editor frames** (e.g. 0.2333 s at 30 fps) | Snap key times to the skeleton's `fps` (default 30) so animators editing in Spine don't see off-frame keys | Unit test: all key times are multiples of 1/fps | P0 |
@@ -154,7 +154,7 @@ The slot prototype runs Spine **3.7.91**, but we don't yet know **which 3.7 rend
 | ANIM-11 | **Bigwin chain mismatch** (start's last pose ≠ loop's first pose ≠ end's first pose) | Engine derives loop and end start poses from start's last pose | Chain render test | P1 |
 | ANIM-12 | **Animation with no keys** (static symbol, `[static]` everywhere) | Still emit each pack animation with the reset keys (ANIM-03), so the game can call any state name safely | Fixture with all-static parts | P0 |
 | ANIM-13 | **Event timing** for sound (`win_peak`, `land_hit`) | Optional events at template-defined times; names configurable per project; times snap to fps | Unit test | P2 |
-| ANIM-14 | **Prototype calls animation names ATS doesn't use** (`Win`, `win_loop`, `anticipation`) | Name mapping table in the export preset; **Fail** export if a required name is missing | Preset test | P1 |
+| ANIM-14 | **Prototype calls animation names ATS doesn't use** (`Win`, `win_loop`, `anticipation`) | Default names for now: `idle`, `land`, `win`, `bigwin_start`, `bigwin_loop`, `bigwin_end`, `*_fast`. A name map in the export preset can rename them later; **Fail** export if a mapped name is missing | Preset test | P1 |
 
 ---
 
@@ -200,7 +200,7 @@ The slot prototype runs Spine **3.7.91**, but we don't yet know **which 3.7 rend
 | BUD-01 | **One symbol is fine, the 5×3 grid isn't** | Grid totals computed separately (plan §7.5); fail on grid errors too | Budget test with 15 of the heaviest symbol | P1 |
 | BUD-02 | **Mixed grid**: every visible symbol plays `win` at the same time | Worst case = all 15 cells running the heaviest animation; that's what the grid preview and the budget use | Grid preview preset "all win" | P1 |
 | BUD-03 | **Blend-mode switches break batching** (normal → additive → normal in draw order) | Count breaks per symbol and grid; suggest moving additive slots to the top of the draw order when it doesn't change the look | Draw-order fixture | P1 |
-| BUD-04 | **Clipping attachments** (expensive in 3.7) | **Warn**; plan avoids them by default | Fixture with a clipping layer tag | P1 |
+| BUD-04 | **Clipping attachments** (expensive in 3.7) | ATS never creates them, and reel clip masks are out of scope. If an artist tags one, **Warn** about cost | Fixture with a clipping layer tag | P2 |
 | BUD-05 | **Desktop preview is smooth, the phone isn't** | Static budgets are the gate; device runs (named phones) are the proof, as in the plan's M2/M4 acceptance | Device test notes | P1 |
 | BUD-06 | **Budget numbers are guesses** | Profiles are files; the report names the profile and version used | Report test | P1 |
 
@@ -256,7 +256,7 @@ The slot prototype runs Spine **3.7.91**, but we don't yet know **which 3.7 rend
 
 The **P0** cases define M1's done-ness alongside the plan's acceptance criteria. In short, M1 is not done until:
 
-1. Both PMA modes work and are chosen explicitly (RT-05 to RT-07), on the spine-ts WebGL 3.7 runtime, with the canvas preset warning correctly (RT-01, RT-02).
+1. PMA output is correct and recorded (RT-05, RT-07), on the spine-ts WebGL 3.7 runtime, with the canvas preset warning correctly (RT-01, RT-02).
 2. The common PSD features slot artists use are handled or warned: effects, clipping masks, masks, opacity, unsupported blends, duplicate and unsafe names, empty layers, off-canvas pixels, scale (PSD-01 to PSD-16, PSD-22, PSD-23, PSD-26).
 3. The animation rules hold: loops close, wins end on the setup pose, no residue between states, frame-snapped keys, 3.7 curve limits respected (ANIM-01 to ANIM-03, ANIM-09, ANIM-10, ANIM-12).
 4. The 3.7 JSON and the strict legacy atlas are always valid and deterministic (JSON-01 to JSON-09, ATL-01, ATL-02, ATL-04, ATL-05, ATL-09).
@@ -273,7 +273,8 @@ New synthetic fixtures this list calls for, beyond plan §8:
 
 ## Open questions this raises
 
-1. **Renderer and PMA** (RT-01 to RT-07): which 3.7 renderer the prototype uses, and whether it expects premultiplied alpha. Until answered, ATS exports both variants with `--both`.
-2. **Animation names and mixes** (ANIM-04, ANIM-14): what state names and crossfade durations does the prototype's code use?
-3. **Reel cell size and masking** (ANIM-06): how far may a winning symbol extend past its cell before the reel mask clips it?
-4. **Display scale** (PSD-22, RT-10): what size are symbols on screen, and at what device pixel ratio?
+Answered: standard JSON + atlas/spritesheet export, PMA on, clip masks ignored (no overflow limit), default state names and mixes for now.
+
+1. **Renderer** (RT-01 to RT-04): which 3.7 renderer draws the prototype? Preview assumes spine-ts WebGL until we know.
+2. **State names and mixes** (ANIM-04, ANIM-14): defaults are in use; swap in the prototype's own names and crossfade times whenever they're known.
+3. **Display scale** (PSD-22, RT-10): what size are symbols on screen, and at what device pixel ratio?

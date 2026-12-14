@@ -1,6 +1,6 @@
 # Implementation Plan: ATS (Art-to-Spine)
 
-*Draft v2, 14 Dec 2026: retargeted to Spine 3.7.91, the version the slot prototype uses. Companion to [`problem_statement-ATS.md`](problem_statement-ATS.md). Version numbers, file formats and licenses below were checked against primary sources on 14 Dec 2026 (see [Sources](#sources)). Anything marked **verify** still needs a check before we depend on it.*
+*Draft v3, 14 Dec 2026: targets Spine 3.7.91, the version the slot prototype uses, with a standard JSON + atlas export and premultiplied alpha on. Companion to [`problem_statement-ATS.md`](problem_statement-ATS.md). Version numbers, file formats and licenses below were checked against primary sources on 14 Dec 2026 (see [Sources](#sources)). Anything marked **verify** still needs a check before we depend on it.*
 
 ---
 
@@ -279,7 +279,8 @@ glow
 
 - Page block: a blank line, the image name, then `size`, `format`, `filter`, `repeat`, in that order.
 - Region block: `rotate`, `xy`, `size`, optional `split` (and `pad` after it, nine-patch only), `orig`, `offset`, `index`, in that order. All required.
-- **No `pma` line in 3.7.** Premultiplied alpha is set on the runtime side (for example `premultipliedAlpha` in the 3.7 player config, or the renderer setting in the slot prototype). The export preset records which one the prototype expects, and the packer writes the PNG to match.
+- **Premultiplied alpha is on** (confirmed by Darshan). 3.7 atlases have no `pma` line, so the packer premultiplies the PNG pages, the preview player runs with `premultipliedAlpha: true`, and `manifest.json` records `"pma": true`. Straight alpha stays available as a preset option but isn't used.
+- **Export shape** (confirmed): the standard Spine export of skeleton `.json` + `.atlas` + PNG spritesheet page(s), the same files the Spine Editor would produce.
 - **Defaults:** 2048×2048 maximum page, 2 px padding, whitespace stripping on, power-of-two pages, rotation off at first.
 - One atlas per symbol by default, plus a `--shared-atlas` mode that packs a whole symbol set onto shared pages, which is what a slot game actually ships.
 - The golden test for the writer: an atlas Spine 3.7.94 packed itself must round-trip byte-for-byte through our reader and writer.
@@ -395,7 +396,22 @@ Hard rules the engine enforces (and tests check):
 - **Loops close:** every keyed value at `t = duration` equals its value at `t = 0`, and curves leave and enter with matching tangents.
 - **Setup pose match:** `land`, `win` and `bigwin_end` start and end on the setup pose, so the symbol never pops when it swaps between the static reel image and the animation.
 - **Chains line up:** `bigwin_start` end pose = `bigwin_loop` start pose = `bigwin_end` start pose.
-- **No hidden keys:** animations only key bones and slots the template names, which keeps them easy to tweak.
+- **No hidden keys:** animations only key bones and slots the template names, which keeps them easy to tweak. The one exception is **reset keys**: each animation keys every bone and slot the pack uses at its start (and end, for non-loops), at setup values, so nothing carries over from the previous state. They're marked as reset keys in the IR and the UI.
+- **No overflow limit:** symbols may grow past their reel cell during `win` and big win (reel clip masks are out of scope, per Darshan). The budget report still lists the animated bounds for information.
+
+**State names and crossfades.** The pack uses the default names above (`idle`, `land`, `win`, `bigwin_start`, `bigwin_loop`, `bigwin_end`, plus `*_fast`). A crossfade ("mix") is how long the runtime blends one state into the next when the game switches, set in game code, not in the skeleton. Defaults, written to the export preset and used by the preview:
+
+| From → to | Mix |
+|---|---|
+| any → `idle` | 0.15 s |
+| `idle` → `land` | 0 s (land should hit instantly) |
+| `land` → `idle` | 0.1 s |
+| `idle` → `win` | 0.1 s |
+| `win` → `idle` | 0.2 s |
+| `bigwin_start` → `bigwin_loop` → `bigwin_end` | 0 s (poses already match) |
+| `bigwin_end` → `idle` | 0.15 s |
+
+A name map in the export preset can rename states later if the prototype's code uses different names.
 
 Templates are tweakable in the UI with sliders (`punch`, `wobble_deg`, `tempo`, …); the values are saved in the IR as params, not baked keyframes.
 
@@ -515,7 +531,7 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 **Deliverables**
 - Template sliders in the UI, re-export in under 2 seconds.
 - Shared-atlas mode for a full symbol set.
-- Export preset for the HTML5 slot prototype (3.7 runtime, PMA setting, folder layout, naming), and a preview mode that uses the prototype's own renderer.
+- Export preset for the HTML5 slot prototype (3.7 runtime, PMA on, folder layout, state names and mixes), and a preview mode that uses the prototype's own renderer.
 - Spine 4.2 and 4.3 writers behind `--spine 3.7|4.2|4.3`, ready for when the prototype upgrades.
 - Blind review kit: ATS output vs. hand-made rigs, rated by animators.
 
@@ -556,7 +572,7 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 
 ## 11. Open questions
 
-1. **Runtime details:** the prototype uses Spine **3.7.91** (answered). Still open: which 3.7 renderer it uses (spine-ts WebGL/canvas, pixi-spine, Phaser), whether it expects premultiplied alpha, and whether moving it to 4.2 or 4.3 is planned.
+1. **Runtime details:** answered so far: Spine **3.7.91**, standard JSON + atlas/spritesheet export, premultiplied alpha on, reel clip masks ignored, default state names and mixes for now. Still open: which 3.7 renderer the prototype draws with (spine-ts WebGL/canvas, pixi-spine, Phaser; preview assumes spine-ts WebGL), and whether moving to 4.2 or 4.3 is planned.
 2. **First user:** Darshan's own prototypes only, or outside Spine freelancers from M2? This decides how soon we need the license answer from Esoteric.
 3. **Form factor after M4:** web tool, CLI in an existing pipeline, Spine Editor bridge, or agent skill?
 4. **Model hosting:** is a local GPU available for M3, or should we plan on a cloud GPU (cost, IP terms)?
@@ -569,7 +585,7 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 
 ## 12. Immediate next steps
 
-1. Confirm the slot prototype's 3.7 renderer and PMA setting (open question 1).
+1. Confirm which 3.7 renderer the slot prototype draws with (open question 1). Until then the preview uses spine-ts WebGL 3.7.
 2. Build M0: scaffold, IR schema, Node validator, synthetic fixtures.
 3. Pick 3 real symbols from the slot prototype as the first M1 targets.
 
