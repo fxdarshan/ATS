@@ -1,6 +1,6 @@
 # Edge Cases: ATS (Art-to-Spine)
 
-*Draft v2, 14 Dec 2026: updated with Darshan's answers (standard JSON + atlas export, premultiplied alpha on, clip masks ignored, default state names and mixes). Built from [`problem_statement-ATS.md`](problem_statement-ATS.md) and [`implementation-plan-ATS.md`](implementation-plan-ATS.md) (v2, Spine 3.7.91 target). It lists the inputs and situations that are most likely to break the pipeline or produce a rig an animator would reject, and says what ATS should do in each case.*
+*Draft v4, 14 Dec 2026: updated with Darshan's answers (standard JSON + atlas export, premultiplied alpha on, clip masks ignored) and his standard animation sets. Symbols: `idle`, `anticipation`, `win`, `explosion`, `transition`, `big_in/loop/out`, `fg_intro_in/loop/out`. Characters: `idle_1`, `idle_2`, `win_1`, `win_2`, `celebration`, `random`. Built from [`problem_statement-ATS.md`](problem_statement-ATS.md) and [`implementation-plan-ATS.md`](implementation-plan-ATS.md) (v5, Spine 3.7.91 target). It lists the inputs and situations that are most likely to break the pipeline or produce a rig an animator would reject, and says what ATS should do in each case.*
 
 ---
 
@@ -141,22 +141,41 @@ The slot prototype runs Spine **3.7.91**, takes the **standard Spine export** (s
 
 | ID | Edge case | Expected behaviour | Test | Pri |
 |---|---|---|---|---|
-| ANIM-01 | **Loop doesn't close** (idle, bigwin_loop) | Engine forces the last key to equal the first and matches tangents; render test diffs t = 0 vs t = duration | Loop-seam render test | P0 |
-| ANIM-02 | **Win doesn't end on the setup pose**, so the symbol pops when swapped back to the static reel image | `ends_at_setup_pose` rule on `land`, `win`, `bigwin_end`; render test diffs first/last frames vs the setup pose | First/last frame test | P0 |
+| ANIM-01 | **Loop doesn't close** (`idle`, `anticipation`, `big_loop`, `fg_intro_loop`) | Engine forces the last key to equal the first and matches tangents; render test diffs t = 0 vs t = duration | Loop-seam render test | P0 |
+| ANIM-02 | **Win doesn't end on the setup pose**, so the symbol pops when swapped back to the static reel image | `ends_at_setup_pose` rule on `win`, `transition`, `big_out`, `fg_intro_out`; render test diffs first/last frames vs the setup pose | First/last frame test | P0 |
 | ANIM-03 | **Residue between animations**: a bone or slot keyed in `win` but not in `idle` can keep its last `win` value when the game switches back, depending on mix settings and whether the game calls `setToSetupPose` (**verify** the exact 3.7 AnimationState behaviour) | Every animation in a pack keys the **union** of bones/slots used by the pack at t = 0 (and at the end for non-loops), set to setup values where it doesn't otherwise animate them. This trades against "no hidden keys", so these keys are marked in the IR as `reset` keys and shown faded in the UI | Runtime test: play `win` → `idle` with and without mix; pose must equal idle's | P0 |
-| ANIM-04 | **Mixing (crossfade) between states** in the prototype | Mix durations aren't stored in the skeleton; game code sets them. ATS uses the default mix table from plan §7.4 (e.g. `land`→`idle` 0.1 s, `win`→`idle` 0.2 s), writes it to the export preset, and the preview plays with the same values | Preview applies preset mixes | P1 |
+| ANIM-04 | **Mixing (crossfade) between states** in the prototype | Mix durations aren't stored in the skeleton; game code sets them. ATS uses the default mix table from plan §7.4 (e.g. `anticipation`→`idle` 0.2 s, `win`→`idle` 0.2 s, `explosion`→anything 0 s), writes it to the export preset, and the preview plays with the same values | Preview applies preset mixes | P1 |
 | ANIM-05 | **Rotation over 180° between keys** (spins) | The 3.7 rotate timeline takes the shortest way between key angles, so a 360° spin needs intermediate keys every ≤ 179°. Engine inserts them | Unit test: 360° spin produces ≥ 3 keys | P1 |
 | ANIM-06 | **Overshoot leaves the reel cell** (win punch scales the symbol past its cell; glow bigger than the cell) | **Allowed.** Reel clip masks are out of scope (Darshan's call), so there's no overflow limit and no warning. The budget report lists the max animated bounds for information only | Bounds listed in the report | P2 |
 | ANIM-07 | **Extreme slider values** (`tempo` near 0, `punch` negative, huge `wobble_deg`) | Parameters have ranges in the template schema; values are clamped and the UI shows the clamp | Schema test | P1 |
-| ANIM-08 | **Fast variants too short** to read (e.g. `land_fast` under 0.1 s) | Minimum durations per animation; **Warn** when time-scaling hits them | Unit test | P1 |
+| ANIM-08 | **Turbo copies too short** to read, if a project turns on `*_fast` (e.g. `explosion_fast` under 0.2 s) | Minimum durations per animation; **Warn** when time-scaling hits them | Unit test | P2 |
 | ANIM-09 | **Keys between editor frames** (e.g. 0.2333 s at 30 fps) | Snap key times to the skeleton's `fps` (default 30) so animators editing in Spine don't see off-frame keys | Unit test: all key times are multiples of 1/fps | P0 |
 | ANIM-10 | **3.7 curve limits**: one easing curve per key, shared by x and y | Templates can't ease x and y differently on the same key. If a recipe asks for it, split it onto two bones (e.g. `squash` for y) or **Fail** at template validation | Template validation test | P0 |
-| ANIM-11 | **Bigwin chain mismatch** (start's last pose ≠ loop's first pose ≠ end's first pose) | Engine derives loop and end start poses from start's last pose | Chain render test | P1 |
+| ANIM-11 | **In/loop/out chain mismatch** for `big_*` and `fg_intro_*` (in's last pose ≠ loop's first pose ≠ out's first pose) | Engine derives loop and out start poses from in's last pose | Chain render test on both chains | P1 |
+| ANIM-15 | **Symbol stays invisible after `explosion`** because the game reuses the skeleton without resetting it | Every other animation's reset keys restore slot alpha and bone pose at t = 0, so playing `idle` brings it back. Export README tells game code to listen for the `burst` event | Runtime test: `explosion` → `idle` with 0 s mix; symbol fully visible at frame 0 | P0 |
+| ANIM-16 | **`transition` swap timing** doesn't line up with the game's symbol change | Fires a `swap` event at the white-flash peak; the flash fully covers the symbol for at least 2 frames, so the swap is hidden whatever the frame timing | Render test: symbol pixels hidden at the event frame | P1 |
+| ANIM-17 | **`anticipation` interrupted** mid-loop by `win`, `idle` or `fg_intro_in` | Anticipation starts on the setup pose and keeps its motion small, so a 0.1–0.2 s mix out from any frame looks clean | Preview test: cut out of anticipation at 10 random times | P1 |
+| ANIM-18 | **Assumed meanings are wrong** ("big" is an oversized 2×2/3×3 symbol, not Big Win; FG intro is a separate logo, not the trigger symbol) | Templates are data, so changing them doesn't touch the pipeline. Listed as open questions until Darshan confirms | — | P1 |
 | ANIM-12 | **Animation with no keys** (static symbol, `[static]` everywhere) | Still emit each pack animation with the reset keys (ANIM-03), so the game can call any state name safely | Fixture with all-static parts | P0 |
-| ANIM-13 | **Event timing** for sound (`win_peak`, `land_hit`) | Optional events at template-defined times; names configurable per project; times snap to fps | Unit test | P2 |
-| ANIM-14 | **Prototype calls animation names ATS doesn't use** (`Win`, `win_loop`, `anticipation`) | Default names for now: `idle`, `land`, `win`, `bigwin_start`, `bigwin_loop`, `bigwin_end`, `*_fast`. A name map in the export preset can rename them later; **Fail** export if a mapped name is missing | Preset test | P1 |
+| ANIM-13 | **Event timing** for sound and game logic (`win_peak`, `burst`, `swap`) | Optional events at template-defined times; names configurable per project; times snap to fps | Unit test | P2 |
+| ANIM-14 | **Exact animation name spelling** differs from the game code (`Win` vs `win`, `bigwin_in` vs `big_in`, `FG_intro` vs `fg_intro_in`) | Default names follow Darshan's set: `idle`, `anticipation`, `win`, `explosion`, `transition`, `big_in`, `big_loop`, `big_out`, `fg_intro_in`, `fg_intro_loop`, `fg_intro_out`. A name map in the export preset handles other spellings; **Fail** export if a mapped name is missing | Preset test | P1 |
 
 ---
+
+## 6b. Character state pack (M5)
+
+| ID | Edge case | Expected behaviour | Test | Pri |
+|---|---|---|---|---|
+| CHAR-01 | **Idle switch pops** (`idle_1` → `idle_2` mid-loop, out of phase) | Both idles loop on the neutral pose and keep motion small near it; 0.3 s mix. Game switches at loop end by default (documented) | Preview: switch at 10 random times, no visible pop | P1 |
+| CHAR-02 | **`random` interrupts or is interrupted** (a win arrives during `random`) | `random` starts and ends neutral; any → `win_*` mix is 0.15 s; reset keys clear props it brought out (coin, hat) | Runtime test: cut `random` at its peak into `win_1` | P1 |
+| CHAR-03 | **Same `random` every time** looks repetitive | Out of ATS's control (game logic), but the preset recommends a 15–30 s random interval; if Darshan wants a pool (`random_1..n`) the template supports it | — | P2 |
+| CHAR-04 | **Blink or mouth layers missing** in the PSD | No blink keys; **Warn** "no eyes_closed layer, idle won't blink". Never invent a drawing | Fixture without closed eyes | P1 |
+| CHAR-05 | **Limb drawn as one layer** (whole arm, no forearm) | No IK; single bone with a mesh bend instead; **Warn** that bends will look rubbery | Fixture with one-piece arm | P1 |
+| CHAR-06 | **Hidden joints** (elbow under sleeve, neck under collar) | Overlap-margin inpainting (AI-06) or **Ask** the artist to paint under the joint | Fixture with sleeve over elbow | P1 |
+| CHAR-07 | **Character much larger than a symbol** (half-screen presenter) | May need 2 atlas pages or a downscale; budget profile has separate character limits (more bones and vertices, one character on screen) | Large character fixture | P1 |
+| CHAR-08 | **Secondary motion without physics** (3.7) looks stiff | Engine adds delayed follow-through keys on hair and tail chains; strength is a template slider | Visual review | P2 |
+| CHAR-09 | **`celebration` length doesn't match the big-win count-up** in game | Plays once by default; if the count-up is longer, the game returns to `idle_2` or loops `celebration` (needs a loop-safe version). Listed as an open question | — | P1 |
+| CHAR-10 | **Character faces the wrong way** for its screen position | Mirror via negative root scaleX in game code; ATS checks the rig survives a flip (no stray `transform` modes on bones) | Runtime test with scaleX = -1 | P2 |
 
 ## 7. Spine 3.7 JSON writer
 
@@ -258,7 +277,7 @@ The **P0** cases define M1's done-ness alongside the plan's acceptance criteria.
 
 1. PMA output is correct and recorded (RT-05, RT-07), on the spine-ts WebGL 3.7 runtime, with the canvas preset warning correctly (RT-01, RT-02).
 2. The common PSD features slot artists use are handled or warned: effects, clipping masks, masks, opacity, unsupported blends, duplicate and unsafe names, empty layers, off-canvas pixels, scale (PSD-01 to PSD-16, PSD-22, PSD-23, PSD-26).
-3. The animation rules hold: loops close, wins end on the setup pose, no residue between states, frame-snapped keys, 3.7 curve limits respected (ANIM-01 to ANIM-03, ANIM-09, ANIM-10, ANIM-12).
+3. The animation rules hold: loops close, wins end on the setup pose, no residue between states, symbols come back after `explosion`, frame-snapped keys, 3.7 curve limits respected (ANIM-01 to ANIM-03, ANIM-09, ANIM-10, ANIM-12, ANIM-15).
 4. The 3.7 JSON and the strict legacy atlas are always valid and deterministic (JSON-01 to JSON-09, ATL-01, ATL-02, ATL-04, ATL-05, ATL-09).
 5. Failures are clean and the license and IP guards are on (UI-04, LIC-01, LIC-02, OPS-04).
 
@@ -276,5 +295,6 @@ New synthetic fixtures this list calls for, beyond plan §8:
 Answered: standard JSON + atlas/spritesheet export, PMA on, clip masks ignored (no overflow limit), default state names and mixes for now.
 
 1. **Renderer** (RT-01 to RT-04): which 3.7 renderer draws the prototype? Preview assumes spine-ts WebGL until we know.
-2. **State names and mixes** (ANIM-04, ANIM-14): defaults are in use; swap in the prototype's own names and crossfade times whenever they're known.
-3. **Display scale** (PSD-22, RT-10): what size are symbols on screen, and at what device pixel ratio?
+2. **Character set** (CHAR-03, CHAR-09): should `celebration` loop for the length of the big-win count-up, and is `random` one animation or a pool?
+3. **Animation set meanings** (ANIM-18): confirm that "big" is Big Win in/loop/out, that `explosion` is the cascade removal burst, what `transition` changes a symbol into, and whether FG intro plays on the trigger symbol. Exact name spellings and crossfade times can be swapped in through the preset (ANIM-04, ANIM-14).
+4. **Display scale** (PSD-22, RT-10): what size are symbols on screen, and at what device pixel ratio?

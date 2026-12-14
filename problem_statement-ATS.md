@@ -39,7 +39,7 @@ As a result, Spine animators absorb a growing pile of **mechanical translation w
 
   In the January 2026 edition, 74% of students were worried about their job prospects.
 - **Artist distrust and provenance.** In the November 2026 report, 55% of developers say generative AI is hurting the industry, 35% are mixed and 8% are positive. The January 2026 edition broke this down by discipline: visual and technical art was 64% negative, against 52% overall and about 7% positive. Player backlash against visible AI art raises the value of tools that keep the human artist in control and the edit trail visible.
-- **Economics: unverified.** The Gemini draft quoted €800 to €1,700 a month net for junior and mid-level Spine animators, and more than €3,000 for strong freelancers. **I could not find a source for these figures**, so they are left out of the claims above. The pattern itself is well established: slot, iGaming and mobile live-ops work is high-volume and repetitive. One slot game typically needs 10 to 13 symbols, each with idle, land and win states, plus big-win tiers split into start, loop and end clips.
+- **Economics: unverified.** The Gemini draft quoted €800 to €1,700 a month net for junior and mid-level Spine animators, and more than €3,000 for strong freelancers. **I could not find a source for these figures**, so they are left out of the claims above. The pattern itself is well established: slot, iGaming and mobile live-ops work is high-volume and repetitive. One slot game typically needs 10 to 13 symbols, each with a set of states. Darshan's standard set is idle, anticipation, win, explosion, transition, Big Win in/loop/out and free-games intro in/loop/out. Slot characters (mascots and presenters) have their own set: idle 1, idle 2, win 1, win 2, celebration and one random animation.
 
 ---
 
@@ -98,7 +98,7 @@ Start where shapes are narrow, states are standard and volume is high. Slot symb
 1. **Input:** a symbol illustration, flat or as a PSD.
 2. **Prep:** split it into parts, inpaint the hidden areas and suggest the overlaps at joints.
 3. **Rig:** a template skeleton for each symbol class (low symbol, high symbol, wild or scatter), with an auto-mesh and weights.
-4. **Animate:** generate `idle`, `land`, `win`, and the `bigwin_start`, `loop` and `end` clips, plus the fast variants. Loops close cleanly, and the rest pose matches the reel still exactly.
+4. **Animate:** generate `idle`, `anticipation`, `win`, `explosion`, `transition`, `big_in`/`big_loop`/`big_out` and `fg_intro_in`/`fg_intro_loop`/`fg_intro_out`. Loops close cleanly, and the rest pose matches the reel still exactly.
 5. **Check budgets:** bones, vertices, mesh keys, clipping and blend-mode batch breaks, measured against a target device and a full 5×3 grid.
 6. **Export:** Spine JSON and atlas pinned to the runtime version (4.2 or 4.3), plus an HTML preview.
 

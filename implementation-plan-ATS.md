@@ -1,6 +1,6 @@
 # Implementation Plan: ATS (Art-to-Spine)
 
-*Draft v3, 14 Dec 2026: targets Spine 3.7.91, the version the slot prototype uses, with a standard JSON + atlas export and premultiplied alpha on. Companion to [`problem_statement-ATS.md`](problem_statement-ATS.md). Version numbers, file formats and licenses below were checked against primary sources on 14 Dec 2026 (see [Sources](#sources)). Anything marked **verify** still needs a check before we depend on it.*
+*Draft v5, 14 Dec 2026: targets Spine 3.7.91, the version the slot prototype uses, with a standard JSON + atlas export, premultiplied alpha on, and Darshan's standard animation sets for symbols and characters. Companion to [`problem_statement-ATS.md`](problem_statement-ATS.md). Version numbers, file formats and licenses below were checked against primary sources on 14 Dec 2026 (see [Sources](#sources)). Anything marked **verify** still needs a check before we depend on it.*
 
 ---
 
@@ -15,7 +15,7 @@ The pipeline has five stages:
 | 1 | **Art prep** | Read a layered PSD, or split flat art into parts and inpaint the hidden areas | AI only for flat art |
 | 2 | **Auto-rig** | Place bones from part positions and per-symbol-class rules | Rules |
 | 3 | **Mesh and weights** | Build meshes from part outlines, weight them by distance to bones | Rules (geometry) |
-| 4 | **State packs** | Apply animation templates: `idle`, `land`, `win`, `bigwin_start/loop/end`, plus fast variants | Rules (parametric templates) |
+| 4 | **State packs** | Apply animation templates. Symbols: `idle`, `anticipation`, `win`, `explosion`, `transition`, `big_in/loop/out`, `fg_intro_in/loop/out`. Characters: `idle_1`, `idle_2`, `win_1`, `win_2`, `celebration`, `random` | Rules (parametric templates) |
 | 5 | **Export and check** | Write Spine JSON and atlas, check budgets, preview in the browser | Rules |
 
 AI is used in **one place only**: splitting flat art into parts and filling in what's hidden. Everything after that is deterministic, so the same input always gives the same rig, every output is editable in Spine, and every AI step can be logged.
@@ -30,14 +30,14 @@ AI is used in **one place only**: splitting flat art into parts and filling in w
 
 1. Output that opens in the Spine Editor and loads in the target runtime **with zero errors, 100% of the time**.
 2. Output an animator would rig the same way: sparse bones, clean mesh topology, named slots, setup pose that matches the art exactly.
-3. A full slot state pack per symbol, where loops close with no visible seam and the first and last frames of `land`, `win` and `bigwin_end` match the static reel still.
+3. A full slot state pack per symbol, where loops close with no visible seam and the first and last frames of `win`, `transition`, `big_out` and `fg_intro_out` match the static reel still.
 4. A budget report (bones, vertices, weighted influences, draw-call breaks, atlas memory) before export, for a single symbol and for a full 5×3 grid.
 5. A provenance record of every AI step and every human override.
 
 ### Non-goals (for now)
 
 - Generating art from prompts. ATS starts from art someone already has.
-- Full character rigs (humanoid walk cycles, turnarounds). These come after the slot wedge works.
+- Locomotion rigs (walk and run cycles, turnarounds). Slot characters (mascots and presenters) are in scope from M5; characters that walk around are not.
 - Replacing the Spine Editor. ATS hands off to it.
 - Training models on client art. Never.
 - Writing `.spine` project files directly. The format is undocumented. We write JSON and let the Spine CLI import it when a licensed editor is available (see §5.4).
@@ -341,6 +341,7 @@ The skeleton is deliberately sparse: an animator should recognize it as "how I'd
 | **Low** (royals: A K Q J 10, gems) | 1–3 layers: glyph, frame, shine | `root → symbol → squash` (pivot at the bottom center for squash and bounce), `fx` for shine |
 | **High** (characters, objects) | 4–12 layers: body, head, arms, props | `root → symbol → body → {head, arm_l, arm_r, prop…}`, pivots at joint estimates (overlap centroid between parent and child parts), plus `squash` |
 | **Wild / scatter / bonus** | Logo text, frame, character, FX | High-class rig, plus `text` bone (for pop and stretch) and an `fx` bone tree for glow, rays and sparkles (additive slots) |
+| **Character** (mascots, presenters; M5) | 10–40 layers: body, head, face parts, limbs, hair, props | `root → hips → torso → {head → {eyes, mouth, hair}, arms, legs}`, 2-bone IK on limbs, eye/mouth slots with swap attachments (see §7.4 character pack) |
 
 How a joint is found: for each pair of overlapping parts, the pivot is placed at the centroid of their overlap region, snapped to the part's medial axis. With a `[pivot]` layer or a UI drag, the human wins.
 
@@ -379,39 +380,85 @@ tracks:
 rules: [ends_at_setup_pose]
 ```
 
-The default pack:
+The state pack (Darshan's standard set):
 
-| Animation | Length | Loop | Shape |
-|---|---|---|---|
-| `idle` | 2.0 s | yes | Subtle breathe (scale 1.00–1.02), shine sweep for low symbols |
-| `land` | 0.35 s | no | Drop in, squash 0.9 / stretch 1.05, settle to the setup pose |
-| `win` | 1.2 s | no | Punch scale, wobble, glow in and out, ends at the setup pose |
-| `bigwin_start` | 0.6 s | no | Scale up to the big-win pose, glow on |
-| `bigwin_loop` | 1.0 s | yes | Held big-win pose with pulse; first frame = last frame of `bigwin_start` |
-| `bigwin_end` | 0.5 s | no | Back to the setup pose |
-| `*_fast` | 0.5× | — | Time-scaled copies for turbo mode |
+| Animation | Length | Loop | Shape | Default symbol classes |
+|---|---|---|---|---|
+| `idle` | 2.0 s | yes | Subtle breathe (scale 1.00–1.02), shine sweep for low symbols | all |
+| `anticipation` | 1.0 s | yes | Suspense while the remaining reels spin: pulse, shake, glow build | scatter, bonus, wild |
+| `win` | 1.2 s | no | Punch scale, wobble, glow in and out, ends at the setup pose | all |
+| `explosion` | 0.6 s | no | Swell, then burst: parts fly outward and fade, additive sparks; **ends hidden** so the game can remove or replace the symbol | all (for cascade/removal features) |
+| `transition` | 0.8 s | no | Flash-cover swap: shrink and flash to white at the midpoint (where the game swaps the symbol), then settle back to the setup pose | mystery, wild, upgradable symbols |
+| `big_in` | 0.6 s | no | Scale up to the big-win pose, glow on | high, wild, scatter |
+| `big_loop` | 1.0 s | yes | Held big-win pose with pulse; first frame = last frame of `big_in` | high, wild, scatter |
+| `big_out` | 0.5 s | no | Back to the setup pose | high, wild, scatter |
+| `fg_intro_in` | 0.8 s | no | Free-games intro: the triggering symbol rises and grows to centre-stage, rays and glow on | scatter, bonus |
+| `fg_intro_loop` | 1.5 s | yes | Held intro pose with rays rotating and pulse | scatter, bonus |
+| `fg_intro_out` | 0.6 s | no | Back to the setup pose | scatter, bonus |
+
+The class mapping is a default in `templates/` and can be changed per project. **Assumptions to confirm:** "big" means the Big Win in/loop/out sequence (not an oversized 2×2/3×3 symbol); `explosion` is the removal burst used by cascade/tumble features; `transition` covers a symbol turning into another (mystery reveal, upgrade); FG intro plays on the symbol that triggers free games.
 
 Hard rules the engine enforces (and tests check):
 
-- **Loops close:** every keyed value at `t = duration` equals its value at `t = 0`, and curves leave and enter with matching tangents.
-- **Setup pose match:** `land`, `win` and `bigwin_end` start and end on the setup pose, so the symbol never pops when it swaps between the static reel image and the animation.
-- **Chains line up:** `bigwin_start` end pose = `bigwin_loop` start pose = `bigwin_end` start pose.
-- **No hidden keys:** animations only key bones and slots the template names, which keeps them easy to tweak. The one exception is **reset keys**: each animation keys every bone and slot the pack uses at its start (and end, for non-loops), at setup values, so nothing carries over from the previous state. They're marked as reset keys in the IR and the UI.
-- **No overflow limit:** symbols may grow past their reel cell during `win` and big win (reel clip masks are out of scope, per Darshan). The budget report still lists the animated bounds for information.
+- **Loops close:** every keyed value at `t = duration` equals its value at `t = 0`, and curves leave and enter with matching tangents (`idle`, `anticipation`, `big_loop`, `fg_intro_loop`).
+- **Setup pose match:** `win`, `transition`, `big_out` and `fg_intro_out` start and end on the setup pose, and `anticipation`, `big_in` and `fg_intro_in` start on it, so the symbol never pops when it swaps between the static reel image and the animation.
+- **Explosion is the one exception:** it starts on the setup pose and ends with every slot at alpha 0. The next animation's reset keys (below) bring the symbol back if the game reuses it.
+- **Chains line up:** `big_in` end pose = `big_loop` start pose = `big_out` start pose, and the same for `fg_intro_in/loop/out`.
+- **No hidden keys:** animations only key bones and slots the template names, which keeps them easy to tweak. The one exception is **reset keys**: each animation keys every bone and slot the pack uses at its start (and end, for non-loops other than `explosion`), at setup values, so nothing carries over from the previous state. They're marked as reset keys in the IR and the UI.
+- **No overflow limit:** symbols may grow past their reel cell during `win`, big win and FG intro (reel clip masks are out of scope, per Darshan). The budget report still lists the animated bounds for information.
+- **Events:** `explosion` fires `burst` at its peak and `transition` fires `swap` at the flash midpoint, so game code knows when to remove or replace the symbol.
 
-**State names and crossfades.** The pack uses the default names above (`idle`, `land`, `win`, `bigwin_start`, `bigwin_loop`, `bigwin_end`, plus `*_fast`). A crossfade ("mix") is how long the runtime blends one state into the next when the game switches, set in game code, not in the skeleton. Defaults, written to the export preset and used by the preview:
+**Crossfades.** A crossfade ("mix") is how long the runtime blends one state into the next when the game switches, set in game code, not in the skeleton. Defaults, written to the export preset and used by the preview:
+
+| From → to | Mix | Why |
+|---|---|---|
+| any → `idle` | 0.15 s | Soft settle back to rest |
+| `idle` → `anticipation` | 0.1 s | Quick but not a snap |
+| `anticipation` → `idle` | 0.2 s | Suspense fades out when the feature doesn't trigger |
+| `idle` or `anticipation` → `win` | 0.1 s | Win should land almost instantly |
+| `win` → `idle` | 0.2 s | |
+| `idle` or `win` → `explosion` | 0.05 s | Burst should feel instant |
+| `explosion` → anything | 0 s | Symbol is hidden; the game swaps or resets it |
+| `idle` → `transition`, `transition` → `idle` | 0 s | Transition already starts and ends on the setup pose |
+| `idle` or `win` → `big_in` | 0.1 s | |
+| `big_in` → `big_loop` → `big_out` | 0 s | Poses already match |
+| `idle` or `anticipation` → `fg_intro_in` | 0.1 s | |
+| `fg_intro_in` → `fg_intro_loop` → `fg_intro_out` | 0 s | Poses already match |
+| `big_out` or `fg_intro_out` → `idle` | 0 s | Both end on the setup pose |
+
+Turbo-mode `*_fast` copies (0.5× duration) are off by default and can be turned on per project. A name map in the export preset can rename states if a project uses different names.
+
+**Character state pack.** Slot games also have characters (mascots beside the reels, presenters in intros and big wins). They get their own set, from Darshan's standard list:
+
+| Animation | Length | Loop | Shape |
+|---|---|---|---|
+| `idle_1` | 3.0 s | yes | Main idle: breathe, slight sway, blink |
+| `idle_2` | 3.0 s | yes | Alternate idle with a different rhythm (weight shift, look around), so the character doesn't look mechanical over a long session |
+| `win_1` | 1.5 s | no | Small reaction for normal wins: nod, fist pump, smile swap |
+| `win_2` | 2.0 s | no | Bigger reaction for bigger wins: jump, arms up |
+| `celebration` | 3.0 s | no | Full celebration for Big Win and feature wins: dance or cheer, FX |
+| `random` | 2.0 s | no | One-off fidget played now and then during idle (yawn, spin a coin, wave), so idle doesn't repeat visibly |
+
+Rules for the character pack:
+
+- **One shared neutral pose.** Every character animation starts and ends on the setup (neutral) pose, and `idle_1`/`idle_2` loop on it. Any sequence the game picks (idle → random → idle → win_2 → celebration) then works without pops.
+- **The game picks, not the skeleton.** Spine has no "random" or "which win" logic. Game code chooses `idle_1` or `idle_2`, when to play `random`, and which win reaction to use. The export preset documents a default: alternate idles every 2–3 loops, `random` every 15–30 s, `win_1` below the big-win threshold, `win_2` above it, `celebration` for Big Win and features.
+- **Blinks and face swaps** use attachment keys on eye and mouth slots (e.g. `eyes_open`/`eyes_closed`), which needs those drawings in the PSD as separate layers.
+- **Secondary motion is keyed**, since 3.7 has no physics: hair, tails and cloth follow with a delay curve generated by the template engine.
+- **Rig class `character`:** `root → hips → torso → {head → {eyes, mouth, hair}, arm_l, arm_r} + legs` where the art has them, with 2-bone IK on limbs when both segments are separate layers. Meshes on torso, head and hair by default.
+
+Character crossfades (defaults, in the export preset):
 
 | From → to | Mix |
 |---|---|
-| any → `idle` | 0.15 s |
-| `idle` → `land` | 0 s (land should hit instantly) |
-| `land` → `idle` | 0.1 s |
-| `idle` → `win` | 0.1 s |
-| `win` → `idle` | 0.2 s |
-| `bigwin_start` → `bigwin_loop` → `bigwin_end` | 0 s (poses already match) |
-| `bigwin_end` → `idle` | 0.15 s |
+| `idle_1` ↔ `idle_2` | 0.3 s |
+| idle → `random`, `random` → idle | 0.2 s |
+| idle → `win_1` or `win_2` | 0.15 s |
+| `win_1`/`win_2` → idle | 0.3 s |
+| idle or `win_*` → `celebration` | 0.2 s |
+| `celebration` → idle | 0.4 s |
 
-A name map in the export preset can rename states later if the prototype's code uses different names.
+**Assumptions to confirm:** the lengths above, that `celebration` plays once (not looping for the length of the big-win count-up), and that `random` is a single animation (not a pool of several).
 
 Templates are tweakable in the UI with sliders (`punch`, `wobble_deg`, `tempo`, …); the values are saved in the IR as params, not baked keyframes.
 
@@ -500,7 +547,7 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 
 **Deliverables**
 - Mesh and weights (§7.3) for parts that need to bend.
-- `land`, `bigwin_start/loop/end`, `*_fast` templates; `wild`/`scatter` rig class with FX slots.
+- `anticipation`, `explosion`, `transition`, `big_in/loop/out` and `fg_intro_in/loop/out` templates, with `burst`/`swap` events; `wild`/`scatter`/`bonus` rig classes with FX slots.
 - Budget checker and report; `mobile-mid` profile.
 - 5×3 grid preview with FPS counter.
 - Optional Spine 3.7 editor round-trip.
@@ -541,9 +588,21 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 - A full 5×3 grid at 60 fps on a mid-range phone.
 - At least 3 animators rate the output a "useful starting point" in blind review.
 
+### M5: Character state pack (weeks 15–18)
+
+**Deliverables**
+- `character` rig class with limb IK, face slots and keyed secondary motion.
+- Templates for `idle_1`, `idle_2`, `win_1`, `win_2`, `celebration`, `random`, with the character mix table and the game-side selection defaults in the export preset.
+- Preview mode that runs the default selection logic (alternating idles, periodic `random`), so reviewers see the character as players would.
+
+**Acceptance**
+- 2 real slot characters (layered PSDs) build, validate on the 3.7 runtime, and play every animation with no console errors.
+- Every character animation starts and ends on the neutral pose (render test), and any pair of animations mixes without a pop.
+- Darshan rates both characters a "useful starting point" for a character animator.
+
 ### Later (not scheduled)
 
-- Character rigs beyond symbols (IK limbs, skins; physics constraints once the target is 4.2 or later).
+- Locomotion and turnaround rigs; physics for hair and cloth once the target is 4.2 or later.
 - Spine 4.3 sliders for parametric state blending, after a move to 4.3.
 - Form factors: Spine Editor bridge, agent skill, hosted web tool (see open questions).
 - Learned upgrades where rules fall short: SpriteToMesh-style meshing, learned pivot prediction.
