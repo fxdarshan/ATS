@@ -1,6 +1,6 @@
 # Implementation Plan: ATS (Art-to-Spine)
 
-*Draft v1, 14 Dec 2026. Companion to [`problem_statement-ATS.md`](problem_statement-ATS.md). Version numbers, file formats and licenses below were checked against primary sources on 14 Dec 2026 (see [Sources](#sources)). Anything marked **verify** still needs a check before we depend on it.*
+*Draft v2, 14 Dec 2026: retargeted to Spine 3.7.91, the version the slot prototype uses. Companion to [`problem_statement-ATS.md`](problem_statement-ATS.md). Version numbers, file formats and licenses below were checked against primary sources on 14 Dec 2026 (see [Sources](#sources)). Anything marked **verify** still needs a check before we depend on it.*
 
 ---
 
@@ -20,7 +20,7 @@ The pipeline has five stages:
 
 AI is used in **one place only**: splitting flat art into parts and filling in what's hidden. Everything after that is deterministic, so the same input always gives the same rig, every output is editable in Spine, and every AI step can be logged.
 
-**First milestone (the wedge):** slot symbol state packs. A layered PSD of a slot symbol goes in. A Spine skeleton with `idle` and `win` animations, a packed atlas and a browser preview come out. It is built so it can drop straight into the existing HTML5 slot prototype work.
+**First milestone (the wedge):** slot symbol state packs. A layered PSD of a slot symbol goes in. A Spine skeleton with `idle` and `win` animations, a packed atlas and a browser preview come out. Output targets **Spine 3.7** (data version 3.7.91), the version the existing HTML5 slot prototype runs, so symbols drop straight into it.
 
 ---
 
@@ -71,7 +71,7 @@ Every stage reads and writes one internal model, the **ATS IR**, rather than Spi
 
 Why:
 
-- Spine's JSON format **changed between 4.2 and 4.3** (see §5.1). With an IR, supporting both is one writer each, not a fork of the whole pipeline.
+- We target Spine 3.7 now, and Spine's JSON format changed a lot from 3.7 to 4.2 and again for 4.3 (see §5.2). With an IR, each version is one writer, not a fork of the whole pipeline, so moving the slot prototype to 4.x later is cheap.
 - Stages can be re-run independently. Changing a mesh density doesn't redo segmentation.
 - Human edits (moved pivot, merged parts, re-drawn mask) are stored as overrides on the IR, so they survive re-runs.
 
@@ -115,9 +115,10 @@ ats/
 │   │   ├── templates/*.yaml    # state-pack recipes
 │   │   └── engine.py           # template → keyframes
 │   ├── spine/
-│   │   ├── writer_42.py        # IR → Spine 4.2 JSON
-│   │   ├── writer_43.py        # IR → Spine 4.3 JSON
-│   │   ├── atlas.py            # atlas text writer
+│   │   ├── writer_37.py        # IR → Spine 3.7 JSON (default)
+│   │   ├── writer_42.py        # IR → Spine 4.2 JSON (later)
+│   │   ├── writer_43.py        # IR → Spine 4.3 JSON (later)
+│   │   ├── atlas.py            # atlas writer: legacy (3.7) and current (4.x) layouts
 │   │   └── packer.py           # MaxRects packing, trimming, PMA
 │   ├── budget/                 # counters, profiles, report
 │   └── provenance.py           # manifest writer
@@ -125,7 +126,8 @@ ats/
 │   ├── src/player/             # spine-player / spine-webgl wrapper, 5×3 grid view
 │   ├── src/review/             # part/mask/pivot editing, template sliders
 │   └── server/                 # thin FastAPI app that calls the core
-├── tools/validate/             # Node script: loads output with spine-core, fails on any error
+├── tools/validate/             # Node script: loads output with the matching spine-core, fails on any error
+├── vendor/spine-ts-3.7/        # pinned 3.7 runtime builds (core, webgl, player)
 ├── templates/                  # shared budget profiles, symbol-class configs
 ├── samples/                    # test assets (see §8)
 ├── tests/
@@ -146,8 +148,8 @@ ats/
 | Atlas packing | Own **MaxRects** packer (small), or **rectpack** (Apache-2.0) | We need Spine-specific trimming, padding, PMA and the atlas text format, so the packer stays thin | Spine CLI packer (needs licensed editor) |
 | Animation templates | **YAML** recipes + Python engine | Readable by animators, diffable, versioned | Hand-written Spine JSON snippets (not parametric) |
 | Spine JSON | Hand-written writers per version, validated by Spine's own runtime | Full control, no runtime dependency in Python | spine-animation-ai's writer (noncommercial license, humanoid-only) |
-| Validation | **Node + `@esotericsoftware/spine-core`** loading the output | Uses Esoteric's own parser as the source of truth; runs headless in CI | Schema-only checks (miss semantic errors) |
-| Preview | **Vite + TypeScript + `@esotericsoftware/spine-player`** (or `spine-webgl` for the grid) | Official web runtime, same family as the Pixi runtimes used in HTML5 slots | Pixi + `spine-pixi-v8` (use in M4 for slot-prototype parity) |
+| Validation | **Node + Spine's own core runtime**: vendored 3.7 `spine-core.js` for the target, `@esotericsoftware/spine-core` 4.2/4.3 for later targets | Uses Esoteric's own parser as the source of truth; runs headless in CI | Schema-only checks (miss semantic errors) |
+| Preview | **Vite + TypeScript + the 3.7 `spine-player.js`** (vendored from the `3.7` branch), `spine-webgl.js` for the grid | Official web runtime at the same version the slot prototype runs | The slot prototype's own renderer (M4, for exact parity) |
 | UI server | **FastAPI** | Thin wrapper around the CLI; easy file uploads; async jobs for AI steps | Flask |
 | Render tests | **Playwright** + headless Chromium | Screenshot setup pose vs. first/last frames; loop-seam diffs; grid FPS smoke test | Puppeteer |
 | AI models | See §6 | Permissive licenses first; every model behind an adapter so it can be swapped | — |
@@ -157,54 +159,66 @@ ats/
 
 ## 5. Spine format details we build against
 
-### 5.1 Versions (checked 14 Dec 2026)
+### 5.1 Versions and the target (updated 14 Dec 2026)
 
-| Thing | Current | Notes |
+**Target: Spine 3.7**, because Darshan's HTML5 slot prototype runs on **Spine 3.7.91** data. Spine 4.2 and 4.3 writers are kept as later, optional targets.
+
+| Thing | Version | Notes |
 |---|---|---|
-| Spine Editor | **4.3.26** (7 Sep 2026); 4.3.27 unreleased | Latest 4.2 editor build: 4.2.43 (May 2025) |
-| Web runtimes on npm | **4.3.13** (`latest`), **4.2.120** (`v4.2-latest`) | `@esotericsoftware/spine-player`, `spine-core`, `spine-webgl`, `spine-pixi-v8`, etc. |
-| Version rule | Runtime **major.minor must match** the editor that exported the data | So a 4.2 JSON needs a 4.2 runtime, a 4.3 JSON a 4.3 runtime |
+| **Our export target** | **3.7** (skeleton `"spine": "3.7.91"`) | Matches the slot prototype |
+| Spine Editor for 3.7 work | Any 3.7.x build; the launcher lists **3.7.94** as "Latest 3.7" | Pick it in the launcher's version box or with `Spine -u 3.7.94` |
+| Current Spine Editor | **4.3.26** (7 Sep 2026) | Can still export **JSON for 3.7** by setting the export `Version` to 3.7; features 3.7 lacks are dropped |
+| 3.7 web runtime | `spine-ts` on the [`3.7` branch](https://github.com/EsotericSoftware/spine-runtimes/tree/3.7/spine-ts): prebuilt `build/spine-core.js`, `spine-webgl.js`, `spine-player.js` | **Not** on npm under `@esotericsoftware/*` (those start at 4.0). We vendor the files, pinned to a commit |
+| Current web runtimes on npm | 4.3.13 (`latest`), 4.2.120 (`v4.2-latest`) | For the later 4.x targets only |
+| Version rule | Runtime **major.minor must match** the data; patch doesn't matter | So 3.7.91 data loads in any 3.7 runtime. Newer editors open older projects, older editors can't open newer ones |
 
-**Default target: Spine 4.2**, with 4.3 as a selectable target from M2.
+What 3.7 means for ATS:
 
-- 4.2 has been stable for longer and is likely what existing HTML5 slot projects run (an assumption to confirm). The 4.3 runtime has breaking API changes (pose objects, unified constraint lookup, new mixing parameters, automatic PMA), so slot studios will move over slowly.
-- Our M1 rigs use only bones, slots, region and mesh attachments, and bone/slot timelines. Those are almost identical across 4.2 and 4.3, so the second writer is cheap.
-- **Open question:** which runtime and version does Darshan's HTML5 slot prototype use? If it is already on 4.3, we flip the default.
+- **What 3.7 has and we use:** bones, slots, region and weighted mesh attachments, clipping, two-color tint, IK, transform and path constraints, bone/slot/deform/draw-order/event timelines, skins. That covers everything the slot state packs need.
+- **What 3.7 lacks:** physics constraints (added in 4.2), sliders (4.3), image sequences (4.1), the `inherit` key (3.7 calls it `transform`), per-value Bézier curves. So hair, cloth and chain sway must be **keyed** or driven by transform constraints, not physics. Templates are written with that limit.
+- **3.7 is old and unmaintained**: it gets no runtime fixes. See §10.
 
 ### 5.2 Skeleton JSON: what the writers emit
 
-Ground truth is Esoteric's own loader, `spine-ts/spine-core/src/SkeletonJson.ts`, on the `4.2` and `4.3` branches. The public JSON format page still shows 3.8-era fields (`"transform"` inheritance, separate constraint arrays, old curve format), so **we do not write from the docs page; we write to what the loader reads**, and the CI validator enforces it.
+Ground truth is Esoteric's own loader, `spine-ts/core/src/SkeletonJson.ts` on the `3.7` branch (and `spine-ts/spine-core/src/SkeletonJson.ts` on `4.2` and `4.3` for the later writers). **We write to what the loader reads**, not to the docs page, and the CI validator enforces it.
 
-Top-level keys:
+Top-level keys, 3.7 against 4.x:
 
-| Key | 4.2 | 4.3 |
-|---|---|---|
-| `skeleton` | `hash`, `spine` (version string, e.g. `"4.2.43"`), `x`, `y`, `width`, `height`, `images`, `audio`, `fps` | same, plus `referenceScale` |
-| `bones` | array, parents before children; `name`, `parent`, `length`, `x`, `y`, `rotation`, `scaleX/Y`, `shearX/Y`, **`inherit`** (`normal`, `onlyTranslation`, …) | same, plus optional `icon` |
-| `slots` | `name`, `bone`, `attachment`, `color` (RRGGBBAA), `dark`, `blend` | same, plus `visible` |
-| Constraints | **separate arrays**: `ik`, `transform`, `path`, `physics` | **one `constraints` array**, each with a `type` (`ik`, `transform`, `path`, `physics`, `slider`) |
-| `skins` | array of `{ name, bones?, ik?, …, attachments: { slot: { key: attachment } } }` | same, constraint lists unified |
-| `events` | name → defaults | same |
-| `animations` | name → `bones`, `slots`, `ik`, `transform`, `path`, `physics`, `attachments` (deform/sequence), `drawOrder`, `events` | same, plus `slider` timelines |
+| Key | **3.7 (target)** | 4.2 | 4.3 |
+|---|---|---|---|
+| `skeleton` | `hash`, `spine` (`"3.7.91"`), `width`, `height`, `fps`, `images` (the 3.7 loader reads only these) | adds `x`, `y`, `audio` | adds `referenceScale` |
+| `bones` | array, parents first; `name`, `parent`, `length`, `x`, `y`, `rotation`, `scaleX/Y`, `shearX/Y`, **`transform`** (`normal`, `onlyTranslation`, `noRotationOrReflection`, `noScale`, `noScaleOrReflection`) | `transform` renamed **`inherit`** | same as 4.2 |
+| `slots` | `name`, `bone`, `attachment`, `color` (RRGGBBAA), `dark`, `blend` | same | adds `visible` |
+| Constraints | separate `ik`, `transform`, `path` arrays; mixes are `rotateMix`, `translateMix`, `scaleMix`, `shearMix` | adds `physics`; mixes renamed `mixRotate`, `mixX`, … | **one `constraints` array** with a `type` |
+| `skins` | **an object**: `{ "default": { slot: { key: attachment } } }` | an array of `{ name, attachments }` | same as 4.2 |
+| `events` | name → `int`, `float`, `string`, `audio`, `volume`, `balance` | same | same |
+| `animations` | name → `bones`, `slots`, `ik`, `transform`, `paths`, `deform`, `drawOrder`, `events` | `deform` moved under `attachments`; adds `physics` | adds `slider` |
 
-Attachments we generate:
+Attachments (same shape in 3.7 and 4.x):
 
-- **`region`**: `path`, `x`, `y`, `rotation`, `width`, `height` (relative to the slot's bone).
-- **`mesh`**: `path`, `uvs` (0–1 within the region), `triangles` (indices), `vertices`, `hull` (count of hull vertices, which come first), `edges` and `width/height` (nonessential, for the editor).
+- **`region`**: `path`, `x`, `y`, `scaleX`, `scaleY`, `rotation`, `width`, `height`, `color`.
+- **`mesh`**: `path`, `uvs` (0–1 within the region), `triangles`, `vertices`, `hull` (count of hull vertices, which come first), and the nonessential `edges`, `width`, `height` for the editor.
   - **Unweighted:** `vertices` is flat `x, y` pairs in the slot bone's space.
-  - **Weighted:** the array is longer than `uvs`, and each vertex is `boneCount, then (boneIndex, bindX, bindY, weight) × boneCount`, with bind positions in each bone's local space.
+  - **Weighted:** the array is longer than `uvs`; each vertex is `boneCount`, then `(boneIndex, bindX, bindY, weight) × boneCount`, bind positions in each bone's local space.
 
-Animation keyframes (4.x style):
+Keyframes, where 3.7 differs most from 4.x:
 
-- Bone timelines: `rotate` keys carry `value`; `translate`, `scale`, `shear` keys carry `x`, `y`. `time` defaults to 0.
-- Slot timelines: `rgba`, `rgb`, `alpha`, `rgba2`, `rgb2`, `attachment`.
-- **Curves:** `"stepped"`, omitted (linear), or a flat array of Bézier control points **in absolute time and value units**, 4 numbers per animated value (`cx1, cy1, cx2, cy2`). A `translate` key therefore has 8 numbers. The engine computes these from normalized easing presets.
+| | **3.7 (target)** | 4.x |
+|---|---|---|
+| `time` | **must be written on every key**, including 0 (the 3.7 loader doesn't default it) | defaults to 0 |
+| Rotate value | `angle` | `value` |
+| Translate / scale / shear | `x`, `y` | `x`, `y` |
+| Slot color | `color` timeline, keys `{ time, color: "RRGGBBAA" }`; `twoColor` with `light`, `dark` | `rgba`, `rgb`, `alpha`, `rgba2`, `rgb2` |
+| Curves | `"stepped"`, omitted (linear), or **one** `[cx1, cy1, cx2, cy2]` array **normalized to 0–1**, shared by every value on the key (x and y ease together) | Bézier points in absolute time/value units, 4 numbers **per value** |
+| Deform | `animations.<name>.deform.<skin>.<slot>.<mesh>` | under `attachments` |
 
-Example of what M1 emits (4.2, abridged):
+The template engine stores easing as normalized presets, so the 3.7 writer writes them nearly as-is. The 4.x writers convert to absolute units.
+
+Example of what M1 emits (3.7, abridged):
 
 ```json
 {
-  "skeleton": { "hash": "…", "spine": "4.2.43", "x": -128, "y": -128, "width": 256, "height": 256, "images": "./images/" },
+  "skeleton": { "hash": "…", "spine": "3.7.91", "width": 256, "height": 256, "images": "./images/" },
   "bones": [
     { "name": "root" },
     { "name": "symbol", "parent": "root" },
@@ -215,49 +229,69 @@ Example of what M1 emits (4.2, abridged):
     { "name": "glow", "bone": "fx", "attachment": "glow", "color": "ffffff00", "blend": "additive" },
     { "name": "body", "bone": "squash", "attachment": "body" }
   ],
-  "skins": [{ "name": "default", "attachments": {
+  "skins": { "default": {
     "glow": { "glow": { "x": 0, "y": 0, "width": 300, "height": 300 } },
     "body": { "body": { "x": 0, "y": 110, "width": 240, "height": 240 } }
-  }}],
+  }},
   "animations": {
-    "win": { "bones": { "symbol": { "scale": [
-      { "x": 1, "y": 1, "curve": [0.08, 1, 0.12, 1.18, 0.08, 1, 0.12, 1.18] },
-      { "time": 0.2, "x": 1.18, "y": 1.18 },
-      { "time": 1.2, "x": 1, "y": 1 }
-    ]}}}
+    "win": {
+      "bones": { "symbol": { "scale": [
+        { "time": 0, "x": 1, "y": 1, "curve": [0.25, 0, 0.3, 1] },
+        { "time": 0.2, "x": 1.18, "y": 1.18, "curve": [0.4, 0, 0.6, 1] },
+        { "time": 1.2, "x": 1, "y": 1 }
+      ]}},
+      "slots": { "glow": { "color": [
+        { "time": 0, "color": "ffffff00" },
+        { "time": 0.15, "color": "ffffffff" },
+        { "time": 1, "color": "ffffff00" }
+      ]}}
+    }
   }
 }
 ```
 
 ### 5.3 Atlas format
 
-Written by `spine/atlas.py`, in the current (non-legacy) text format:
+3.7 runtimes read only the **legacy atlas format**, and the 3.7 reader is strict: it reads fields **in a fixed order** and doesn't skip unknown ones. So `spine/atlas.py` writes exactly this layout for 3.7 (and the newer `bounds`/`offsets` format for 4.x targets):
 
 ```
+
 symbol_wild.png
-	size: 1024, 512
-	filter: Linear, Linear
-	pma: true
+size: 1024,512
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
 body
-	bounds: 2, 2, 240, 240
+  rotate: false
+  xy: 2, 2
+  size: 240, 240
+  orig: 240, 240
+  offset: 0, 0
+  index: -1
 glow
-	bounds: 244, 2, 300, 300
-	offsets: 0, 0, 320, 320
+  rotate: false
+  xy: 244, 2
+  size: 300, 300
+  orig: 320, 320
+  offset: 10, 10
+  index: -1
 ```
 
-- Page header: `size`, `format` (default `RGBA8888`), `filter`, `repeat`, `pma`.
-- Region: `bounds`, `offsets` (when whitespace is stripped), `rotate` (we disable rotation at first, for simpler debugging), `index` (frame sequences, later).
-- **Defaults:** 2048×2048 maximum page, 2 px padding, whitespace stripping on, power-of-two pages, premultiplied alpha on (4.3 runtimes handle PMA automatically; 4.2 runtimes read the `pma` flag).
+- Page block: a blank line, the image name, then `size`, `format`, `filter`, `repeat`, in that order.
+- Region block: `rotate`, `xy`, `size`, optional `split` (and `pad` after it, nine-patch only), `orig`, `offset`, `index`, in that order. All required.
+- **No `pma` line in 3.7.** Premultiplied alpha is set on the runtime side (for example `premultipliedAlpha` in the 3.7 player config, or the renderer setting in the slot prototype). The export preset records which one the prototype expects, and the packer writes the PNG to match.
+- **Defaults:** 2048×2048 maximum page, 2 px padding, whitespace stripping on, power-of-two pages, rotation off at first.
 - One atlas per symbol by default, plus a `--shared-atlas` mode that packs a whole symbol set onto shared pages, which is what a slot game actually ships.
+- The golden test for the writer: an atlas Spine 3.7.94 packed itself must round-trip byte-for-byte through our reader and writer.
 
 ### 5.4 Spine CLI (optional, licensed machines only)
 
-The Spine Editor's command line can do the steps we can't do ourselves:
+The Spine Editor's command line can do the steps we can't do ourselves. `-u` picks the editor version, so 3.7 stays reachable:
 
-- **Import JSON into a `.spine` project:** `Spine -u 4.2.43 -i symbol.json -o symbol.spine -r symbol`
-- **Export JSON/binary and pack:** `Spine -i symbol.spine -o out/ -e binary+pack`
-- **Pack textures with Spine's own packer:** `Spine -i images/ -o out/ -p symbol`
-- `-u` pins the editor version. Most commands run headless; image/video export needs a windowing system.
+- **Import JSON into a `.spine` project:** `Spine -u 3.7.94 -i symbol.json -o symbol.spine -r symbol`
+- **Export JSON/binary and pack:** `Spine -u 3.7.94 -i symbol.spine -o out/ -e json+pack`
+- **Pack textures with Spine's own packer:** `Spine -u 3.7.94 -i images/ -o out/ -p symbol`
+- Most commands run headless; image/video export needs a windowing system. **Verify** that every flag above existed in the 3.7 CLI (the current CLI docs describe 4.x).
 
 ATS treats this as an **optional final step** (`ats build --spine-cli`). It is the strongest proof that the output opens in the editor, so we run it in a manual or self-hosted CI job on a machine with a Spine license. It is never required to use ATS.
 
@@ -387,7 +421,7 @@ These numbers are **starting guesses**, to be tuned against real devices in M2. 
 
 - Single symbol: play any animation, scrub, loop, toggle bones/mesh overlay, compare against the source still (onion-skin diff).
 - **5×3 grid:** 15 instances, random animation offsets, FPS counter. This is the main performance check before a device test.
-- Matching runtime: the preview loads the same major.minor runtime as the export target.
+- Matching runtime: the preview loads the same major.minor runtime as the export target (3.7 by default).
 
 ---
 
@@ -407,7 +441,7 @@ Test layers:
 
 - **Unit:** geometry (contours, triangulation, weights sum to 1), curve math, template engine rules.
 - **Golden files:** IR and Spine JSON for each synthetic fixture, compared on every PR.
-- **Runtime validation:** `tools/validate` loads every output with `spine-core` 4.2 and 4.3, applies every animation at 30 sample times, and fails on any exception or NaN.
+- **Runtime validation:** `tools/validate` loads every output with the 3.7 `spine-core` (plus 4.2/4.3 when those targets are on), applies every animation at 30 sample times, and fails on any exception or NaN. The 3.7 loader doesn't complain about a missing `time` and quietly makes NaN, so the NaN check matters.
 - **Render tests (Playwright):** setup pose vs. first/last frame pixel diff (threshold ≤ 0.5% pixels), loop-seam diff, grid FPS smoke test.
 - **Editor round-trip (manual/self-hosted job):** Spine CLI import → export → re-validate.
 
@@ -422,7 +456,8 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 **Deliverables**
 - Repo scaffold (§3.3), `uv` setup, CI on GitHub Actions, lint/format.
 - IR dataclasses + JSON schema v0.
-- `tools/validate` (Node, `spine-core` 4.2 and 4.3) and its self-test on Esoteric example data.
+- Vendored 3.7 runtime builds, pinned to a commit on the `3.7` branch.
+- `tools/validate` (Node, 3.7 `spine-core`) and its self-test on Esoteric's 3.7 example data.
 - Synthetic fixture generator, first 5 fixtures.
 
 **Acceptance**
@@ -435,30 +470,30 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 - PSD ingest with tags (§7.1).
 - Rig rules for `low` and `high` classes (region attachments only).
 - Template engine with `idle` and `win`.
-- Spine 4.2 writer, atlas writer, MaxRects packer.
+- Spine 3.7 writer, legacy atlas writer, MaxRects packer.
 - `ats build symbol.psd -o out/` → `symbol.json`, `symbol.atlas`, `symbol.png`, `manifest.json`.
 - Web preview: single symbol, animation picker.
 
 **Acceptance**
-- 3 real symbols from the slot prototype + all synthetic fixtures: **100% load and play** in the validator and in spine-player, with no console errors.
+- 3 real symbols from the slot prototype + all synthetic fixtures: **100% load and play** in the 3.7 validator and the 3.7 spine-player, with no console errors.
 - `idle` loop seam and `win` first/last-frame diffs pass the render test.
 - Atlas fits one 2048² page; end-to-end build under 10 seconds per symbol on a laptop CPU.
 - Darshan can drop one exported symbol into the slot prototype by hand and it plays.
 
-### M2: Meshes, full state pack, budgets, 4.3 (weeks 5–7)
+### M2: Meshes, full state pack, budgets (weeks 5–7)
 
 **Deliverables**
 - Mesh and weights (§7.3) for parts that need to bend.
 - `land`, `bigwin_start/loop/end`, `*_fast` templates; `wild`/`scatter` rig class with FX slots.
 - Budget checker and report; `mobile-mid` profile.
 - 5×3 grid preview with FPS counter.
-- Spine 4.3 writer; target picked with `--spine 4.2|4.3`.
+- Optional Spine 3.7 editor round-trip.
 - Optional Spine CLI step (`--spine-cli`).
 
 **Acceptance**
-- All 12 benchmark symbols (layered ones) build, validate on both 4.2 and 4.3 runtimes, and pass the render tests.
+- All 12 benchmark symbols (layered ones) build, validate on the 3.7 runtime, and pass the render tests.
 - Auto-mesh under 5 seconds per part; meshes need only minor edits in the editor (Darshan's call on 3 samples).
-- When run on a licensed machine, the Spine CLI imports the JSON into a `.spine` project with no warnings.
+- When run on a licensed machine, the Spine 3.7.94 CLI imports the JSON into a `.spine` project with no warnings.
 - 5×3 grid holds 60 fps on a mid-range Android phone (device named in the test notes) and a 2020-era iPhone.
 
 ### M3: AI art prep for flat art (weeks 8–11)
@@ -480,7 +515,8 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 **Deliverables**
 - Template sliders in the UI, re-export in under 2 seconds.
 - Shared-atlas mode for a full symbol set.
-- Export preset for the HTML5 slot prototype (runtime, folder layout, naming), and a Pixi (`spine-pixi-v8`) preview mode to match it.
+- Export preset for the HTML5 slot prototype (3.7 runtime, PMA setting, folder layout, naming), and a preview mode that uses the prototype's own renderer.
+- Spine 4.2 and 4.3 writers behind `--spine 3.7|4.2|4.3`, ready for when the prototype upgrades.
 - Blind review kit: ATS output vs. hand-made rigs, rated by animators.
 
 **Acceptance** (the problem statement's validation criteria)
@@ -491,8 +527,8 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 
 ### Later (not scheduled)
 
-- Character rigs beyond symbols (IK limbs, physics constraints for hair and cloth, skins).
-- Spine 4.3 sliders for parametric state blending.
+- Character rigs beyond symbols (IK limbs, skins; physics constraints once the target is 4.2 or later).
+- Spine 4.3 sliders for parametric state blending, after a move to 4.3.
 - Form factors: Spine Editor bridge, agent skill, hosted web tool (see open questions).
 - Learned upgrades where rules fall short: SpriteToMesh-style meshing, learned pivot prediction.
 
@@ -502,10 +538,12 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| **Spine Runtimes license.** The runtimes (including spine-player used in our preview) may only be integrated if each user of the integrating product holds their own Spine Editor license | Certain (it's the license) | High for a public tool | Fine for internal use by licensed animators. For any public/hosted version: require users to confirm a Spine license, or render previews without Esoteric's runtime. **Get a written answer from Esoteric before any public release** |
+| **Spine Runtimes license.** The runtimes (including the spine-player used in our preview) may only be integrated if each user of the integrating product holds their own Spine Editor license. The 3.7 branch carries the May 2019 version of this license, with the same condition | Certain (it's the license) | High for a public tool | Fine for internal use by licensed animators. For any public/hosted version: require users to confirm a Spine license, or render previews without Esoteric's runtime. **Get a written answer from Esoteric before any public release** |
 | **Spine Editor license / pricing.** Editor costs $379 (Professional, current sale price) or Enterprise ($2,499 + $379/user) for businesses at ≥ $500k revenue. The purchase page no longer lists the cheaper Essential tier, which historically lacked meshes and weights | Certain | Medium | ATS itself needs no editor. Editor only for the optional CLI step and for animators who edit the output (they already own it) |
-| **Format drift** between 4.2 and 4.3 (unified `constraints`, sliders) and future 4.4 | High | Medium | Version-neutral IR + one writer per version; validator runs Esoteric's own loader per version in CI; pin runtime versions |
-| **Docs lag the format** (official JSON page still shows 3.8-style fields) | Certain | Medium | Write to the loader source, not the docs page; validator is the source of truth |
+| **Spine 3.7 is old.** It is four minor versions behind, gets no runtime fixes, isn't on npm's scoped packages, and lacks physics, sequences and sliders | Certain | Medium | Vendor and pin the 3.7 runtime; keep templates to 3.7 features; IR + 4.x writers ready so the prototype can upgrade without redoing ATS. Ask Darshan whether an upgrade is planned |
+| **Format drift** between 3.7, 4.2 and 4.3 (renamed keys, skins as array, absolute curves, unified `constraints`) | High | Medium | Version-neutral IR + one writer per version; validator runs Esoteric's own loader per version in CI; pin runtime versions |
+| **Strict 3.7 atlas reader** fails on a missing or out-of-order field | Medium | High | Fixed-order writer, golden round-trip test against an atlas packed by Spine 3.7.94 |
+| **Docs lag the format** (the official JSON page shows 3.8-era fields, matching neither 3.7 nor 4.x exactly) | Certain | Medium | Write to the loader source, not the docs page; validator is the source of truth |
 | **Model licenses** change or are unclear (See-through weights unstated; SAM 3 custom license Meta can amend; FLUX dev noncommercial; spine-animation-ai noncommercial) | Medium | High | Approved-model list in `docs/licenses.md`, adapters to swap models, prefer Apache/MIT, clean-room: we read no code from spine-animation-ai |
 | **AI segmentation quality on painterly slot art** (models are strongest on anime and flat design) | High | Medium | Layered PSD path works without AI; human-in-the-loop mask fixes; measure on the benchmark before investing more |
 | **GPU cost/availability** for large models (Qwen-Image-Layered ~20B) | Medium | Medium | Small local models by default; big models optional and cloud-only |
@@ -518,7 +556,7 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 
 ## 11. Open questions
 
-1. **Runtime target:** which Spine runtime and version does the HTML5 slot prototype use (spine-pixi v7/v8, spine-webgl, Phaser)? This sets the default export version.
+1. **Runtime details:** the prototype uses Spine **3.7.91** (answered). Still open: which 3.7 renderer it uses (spine-ts WebGL/canvas, pixi-spine, Phaser), whether it expects premultiplied alpha, and whether moving it to 4.2 or 4.3 is planned.
 2. **First user:** Darshan's own prototypes only, or outside Spine freelancers from M2? This decides how soon we need the license answer from Esoteric.
 3. **Form factor after M4:** web tool, CLI in an existing pipeline, Spine Editor bridge, or agent skill?
 4. **Model hosting:** is a local GPU available for M3, or should we plan on a cloud GPU (cost, IP terms)?
@@ -531,7 +569,7 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 
 ## 12. Immediate next steps
 
-1. Confirm the runtime used by the slot prototype (open question 1).
+1. Confirm the slot prototype's 3.7 renderer and PMA setting (open question 1).
 2. Build M0: scaffold, IR schema, Node validator, synthetic fixtures.
 3. Pick 3 real symbols from the slot prototype as the first M1 targets.
 
@@ -539,8 +577,8 @@ Estimates assume one developer working with Claude, part-time on the AI parts. E
 
 ## Sources
 
-- Spine: [Changelog](https://esotericsoftware.com/spine-changelog) · [Spine 4.3 released](https://en.esotericsoftware.com/blog/Spine-4.3-released) · [Runtimes 4.3 CHANGELOG](https://raw.githubusercontent.com/EsotericSoftware/spine-runtimes/4.3/CHANGELOG.md) · [JSON format](https://esotericsoftware.com/spine-json-format) · [Atlas format](https://en.esotericsoftware.com/spine-atlas-format) · [Command line interface](https://esotericsoftware.com/spine-command-line-interface) · [Runtimes license](https://raw.githubusercontent.com/EsotericSoftware/spine-runtimes/master/LICENSE) · [Editor license](https://en.esotericsoftware.com/spine-editor-license) · [Purchase](https://esotericsoftware.com/spine-purchase)
-- Loader source used as format ground truth: `spine-ts/spine-core/src/SkeletonJson.ts` on the [`4.2`](https://github.com/EsotericSoftware/spine-runtimes/tree/4.2) and [`4.3`](https://github.com/EsotericSoftware/spine-runtimes/tree/4.3) branches
+- Spine: [Changelog](https://esotericsoftware.com/spine-changelog) · [Spine 4.3 released](https://en.esotericsoftware.com/blog/Spine-4.3-released) · [Runtimes 4.3 CHANGELOG](https://raw.githubusercontent.com/EsotericSoftware/spine-runtimes/4.3/CHANGELOG.md) · [JSON format](https://esotericsoftware.com/spine-json-format) · [Atlas format](https://en.esotericsoftware.com/spine-atlas-format) · [Command line interface](https://esotericsoftware.com/spine-command-line-interface) · [Versioning](https://en.esotericsoftware.com/spine-versioning) · [Forum: Spine 3.7.93 / launcher "Latest 3.7"](https://hi.esotericsoftware.com/forum/d/16509-spine-3793) · [Runtimes license](https://raw.githubusercontent.com/EsotericSoftware/spine-runtimes/master/LICENSE) · [Editor license](https://en.esotericsoftware.com/spine-editor-license) · [Purchase](https://esotericsoftware.com/spine-purchase)
+- Loader source used as format ground truth: `spine-ts/core/src/SkeletonJson.ts` and `TextureAtlas.ts` on the [`3.7`](https://github.com/EsotericSoftware/spine-runtimes/tree/3.7) branch; `spine-ts/spine-core/src/SkeletonJson.ts` on the [`4.2`](https://github.com/EsotericSoftware/spine-runtimes/tree/4.2) and [`4.3`](https://github.com/EsotericSoftware/spine-runtimes/tree/4.3) branches
 - npm: [@esotericsoftware/spine-player](https://www.npmjs.com/package/@esotericsoftware/spine-player) (dist-tags checked on the npm registry: `latest` 4.3.13, `v4.2-latest` 4.2.120)
 - Models: [Qwen-Image-Layered](https://huggingface.co/Qwen/Qwen-Image-Layered) · [See-through](https://github.com/shitagaki-lab/see-through) · [LayerD weights](https://huggingface.co/cyberagent/layerd-birefnet) · [SAM 3 license summary](https://roboflow.com/model-licenses/segment-anything-3) · [SAM 3 repo](https://github.com/facebookresearch/sam3) · [big-lama](https://huggingface.co/smartywu/big-lama) · [BiRefNet](https://huggingface.co/ZhengPeng7/BiRefNet) · [SpriteToMesh](https://arxiv.org/abs/2602.21153)
 - Related: [GenielabsOpenSource/spine-animation-ai](https://github.com/GenielabsOpenSource/spine-animation-ai) (noncommercial; not used)
